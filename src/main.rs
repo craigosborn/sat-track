@@ -1,9 +1,14 @@
 #![cfg(all(feature = "cli", feature = "web"))]
 
-use chrono::DateTime;
+use chrono::{DateTime, Utc};
 use clap::{arg, command, Command};
 use sat_track::{transform, Observer, Satellite};
+use std::io::Write;
+use std::thread::sleep;
+use std::time::{Duration, Instant};
 use tracing::warn;
+
+const LIVE_UPDATE_INTERVAL: f64 = 0.016;
 
 fn cli() -> Command {
     command!()
@@ -28,6 +33,7 @@ fn cli() -> Command {
             arg!(-t --time <TIME> "Time of observation YYYY-MM-DDTHH-mm-SS.sss+HH:mm")
                 .value_parser(clap::value_parser!(String)),
         )
+        .arg(arg!(-l --live "Show live tracking updates"))
 }
 
 fn main() {
@@ -40,9 +46,7 @@ fn main() {
     // Observer
     let mut observer = match (args.get_one("lat"), args.get_one("lon")) {
         (Some(lat), Some(lon)) => Observer::from_lat_lon(*lat, *lon),
-        _ => {
-            Observer::from_ip().unwrap_or_default()
-        }
+        _ => Observer::from_ip().unwrap_or_default(),
     };
     if let Some(elev) = args.get_one("elev") {
         observer.elev = *elev;
@@ -58,25 +62,40 @@ fn main() {
     let id = args.get_one("id").cloned().unwrap_or(25544);
     let sat = Satellite::from_norad_cat(id).unwrap();
 
-    // Look
+    // Output
+    if args.get_flag("live") {
+        println!(
+            "Tracking {} press Ctrl+C to stop",
+            sat.elements.object_name.clone().unwrap_or_default().trim()
+        );
+        loop {
+            let t0 = Instant::now();
+            observer.time = Utc::now().into();
+            print!("\r{}", calc_look_angle(&observer, &sat));
+            let _ = std::io::stdout().flush();
+            let wait = LIVE_UPDATE_INTERVAL - t0.elapsed().as_secs_f64();
+            if wait > 0.0 {
+                sleep(Duration::from_secs_f64(wait))
+            }
+        }
+    } else {
+        println!("{sat:?}");
+        println!("{observer:?}");
+        println!("{}", calc_look_angle(&observer, &sat));
+    }
+}
+
+pub fn calc_look_angle(observer: &Observer, sat: &Satellite) -> String {
     let geo_prediction = sat.predict(&observer.time);
     let position = geo_prediction.position;
     let look = transform::tally(
         observer.position(),
         (position.0, position.1, position.2 * 1e3),
     );
-
-    // Output
-    println!("{sat:?}");
-    println!(
-        "Prediction {{ lat: {:.3} deg, lon: {:.3} deg, alt: {:.3} km, speed: {:.3} km/h}}",
-        position.1, position.0, position.2, geo_prediction.speed
-    );
-    println!("{observer:?}");
-    println!(
-        "Look {{ azimuth: {:.3?} deg, elevation: {:.3} deg, range: {:.3} km }}",
+    format!(
+        "Look {{ azimuth: {:.9?} deg, elevation: {:.9} deg, range: {:.6} km }}",
         look.0,
         look.1,
         look.2 / 1e3
-    );
+    )
 }
